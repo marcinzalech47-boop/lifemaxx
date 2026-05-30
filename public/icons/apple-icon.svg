@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="MassCoach apple icon">
+  <rect width="180" height="180" rx="38" fill="#070A0F"/>
+  <circle cx="90" cy="90" r="62" fill="#10151F" stroke="#263244" stroke-width="7"/>
+  <path d="M57 109V67h14l19 27 19-27h14v42h-14V88l-14 19H85L71 88v21H57Z" fill="#F7FBFF"/>
+  <path d="M55 126h70" stroke="#39E58C" stroke-width="10" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MassCoach icon">
+  <rect width="512" height="512" rx="96" fill="#070A0F"/>
+  <circle cx="256" cy="256" r="178" fill="#10151F" stroke="#263244" stroke-width="18"/>
+  <path d="M164 316V196h38l54 76 54-76h38v120h-38v-62l-40 56h-28l-40-56v62h-38Z" fill="#F7FBFF"/>
+  <path d="M152 362h208" stroke="#39E58C" stroke-width="28" stroke-linecap="round"/>
+  <circle cx="383" cy="362" r="18" fill="#39E58C"/>
+</svg>
