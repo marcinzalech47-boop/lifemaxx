@@ -6,6 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ProgressBar } from "@/components/ui/progress-bar";
+import { calculateDigitalLockInScore } from "@/lib/digital/digital-lock-in-score";
+import { buildDigitalStreaks } from "@/lib/digital/digital-streaks";
+import type { DigitalLog, DigitalScrollSession, DigitalSettings } from "@/lib/types/digital";
+import {
+  DEFAULT_DIGITAL_SETTINGS,
+  DIGITAL_LOGS_STORAGE_KEY,
+  DIGITAL_SESSIONS_STORAGE_KEY,
+  DIGITAL_SETTINGS_STORAGE_KEY,
+  triggerLabels,
+} from "@/lib/types/digital";
 import { getBiggestProblems } from "@/lib/weekly/get-biggest-problems";
 import type { WeeklyProblem } from "@/lib/weekly/get-biggest-problems";
 import { getBiggestWins } from "@/lib/weekly/get-biggest-wins";
@@ -328,6 +338,105 @@ function getSleepStats(logs: SleepEnergyLog[], range: WeekRange, previous: WeekR
   };
 }
 
+function minutesText(value: number | null) {
+  if (value === null) return "brak danych";
+  const rounded = Math.round(value);
+  const hours = Math.floor(rounded / 60);
+  const minutes = rounded % 60;
+  return hours > 0 ? `${hours}h ${minutes}min` : `${minutes} min`;
+}
+
+function getMostCommon(values: string[]) {
+  if (values.length === 0) return "brak danych";
+  const counts = new Map<string, number>();
+  values.forEach((value) => counts.set(value, (counts.get(value) ?? 0) + 1));
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+function getDigitalStats(
+  logs: DigitalLog[],
+  sessions: DigitalScrollSession[],
+  settings: DigitalSettings,
+  range: WeekRange,
+  previous: WeekRange,
+) {
+  const weekLogs = logs.filter((log) => inRange(`${log.log_date}T12:00:00`, range));
+  const previousLogs = logs.filter((log) => inRange(`${log.log_date}T12:00:00`, previous));
+  const weekSessions = sessions.filter((session) => inRange(session.started_at, range));
+  const avgScreen = avg(
+    weekLogs
+      .map((log) => log.total_screen_time_minutes)
+      .filter((value): value is number => value !== null),
+  );
+  const avgSocial = avg(
+    weekLogs
+      .map((log) => log.social_scroll_minutes)
+      .filter((value): value is number => value !== null),
+  );
+  const prevAvgSocial = avg(
+    previousLogs
+      .map((log) => log.social_scroll_minutes)
+      .filter((value): value is number => value !== null),
+  );
+  const latest = [...weekLogs].sort((a, b) => b.log_date.localeCompare(a.log_date))[0] ?? null;
+  const replacementActions = weekSessions.filter((session) => session.was_replaced).length;
+  const recoveredTime =
+    weekLogs.reduce((total, log) => total + (log.recovered_minutes ?? 0), 0) +
+    weekSessions
+      .filter((session) => session.was_replaced)
+      .reduce((total, session) => total + (session.duration_minutes ?? 10), 0);
+  const recentSocial = [...logs]
+    .sort((a, b) => a.log_date.localeCompare(b.log_date))
+    .slice(-3)
+    .map((log) => log.social_scroll_minutes ?? 0);
+  const risingThreeDays =
+    recentSocial.length === 3 && recentSocial[0] < recentSocial[1] && recentSocial[1] < recentSocial[2];
+  const score = calculateDigitalLockInScore({
+    total_screen_time_today: latest?.total_screen_time_minutes ?? null,
+    social_scroll_minutes_today: latest?.social_scroll_minutes ?? null,
+    night_scroll: latest?.night_scroll ?? false,
+    morning_scroll: latest?.morning_scroll ?? false,
+    urge_rating: latest?.urge_rating ?? null,
+    replacement_actions_today: weekSessions.filter(
+      (session) => latest && session.started_at.slice(0, 10) === latest.log_date && session.was_replaced,
+    ).length,
+    recovered_minutes_today: latest?.recovered_minutes ?? 0,
+    recovered_minutes_week: recoveredTime,
+    social_scroll_rising_three_days: risingThreeDays,
+    social_scroll_trend_down:
+      avgSocial !== null && prevAvgSocial !== null && avgSocial < prevAvgSocial,
+    user_social_limit_minutes: settings.social_scroll_limit_minutes,
+  });
+  const mainTrigger = getMostCommon(
+    weekLogs
+      .map((log) => log.main_trigger)
+      .filter((value): value is NonNullable<typeof value> => Boolean(value))
+      .map((value) => triggerLabels[value]),
+  );
+  const bestReplacement = getMostCommon(
+    weekSessions
+      .map((session) => session.replacement_action)
+      .filter((value): value is string => Boolean(value)),
+  );
+  const streaks = buildDigitalStreaks(logs, sessions, settings.social_scroll_limit_minutes);
+
+  return {
+    avgScreen,
+    avgSocial,
+    bestReplacement,
+    mainTrigger,
+    morningScrollDays: weekLogs.filter((log) => log.morning_scroll).length,
+    nightScrollDays: weekLogs.filter((log) => log.night_scroll).length,
+    recoveredTime,
+    replacementActions,
+    score,
+    socialDown: avgSocial !== null && prevAvgSocial !== null && avgSocial < prevAvgSocial,
+    streaks,
+    weekLogs,
+    weekSessions,
+  };
+}
+
 function formatSet(set: WorkoutSet | null) {
   if (!set?.weight_kg || !set.reps) return "brak danych";
   return `${set.weight_kg} kg x ${set.reps}${set.rir !== null ? ` @ RIR ${set.rir}` : ""}`;
@@ -356,6 +465,7 @@ function buildContext(input: {
   bench: BenchReview;
   money: ReturnType<typeof getMoneyStats>;
   sleep: ReturnType<typeof getSleepStats>;
+  digital: ReturnType<typeof getDigitalStats>;
   streaks: WeeklyStreak[];
   wins: string[];
   problems: WeeklyProblem[];
@@ -437,6 +547,17 @@ function buildContext(input: {
     `- Low energy days: ${input.sleep.lowEnergyDays}`,
     `- Sleep status: ${input.sleep.status}`,
     "",
+    "Digital / Scroll Control:",
+    `- Average screen time: ${minutesText(input.digital.avgScreen)}`,
+    `- Average social scroll: ${minutesText(input.digital.avgSocial)}`,
+    `- Night scroll days: ${input.digital.nightScrollDays}`,
+    `- Morning scroll days: ${input.digital.morningScrollDays}`,
+    `- Replacement actions: ${input.digital.replacementActions}`,
+    `- Recovered time: ${minutesText(input.digital.recoveredTime)}`,
+    `- Digital score: ${input.digital.score.score}/100 (${input.digital.score.label})`,
+    `- Main trigger: ${input.digital.mainTrigger}`,
+    `- Best replacement: ${input.digital.bestReplacement}`,
+    "",
     "Streaks:",
     input.streaks.map((streak) => `${streak.name}: ${streak.value} ${streak.unit} — ${streak.message}`).join("\n") ||
       "brak danych do streaków",
@@ -477,6 +598,11 @@ export function WeeklyReviewDashboard() {
   const [moneyIncomes, setMoneyIncomes] = useState<MoneyIncome[]>([]);
   const [moneyActions, setMoneyActions] = useState<MoneyAction[]>([]);
   const [moneyExpenses, setMoneyExpenses] = useState<MoneyExpense[]>([]);
+  const [digitalLogs, setDigitalLogs] = useState<DigitalLog[]>([]);
+  const [digitalSessions, setDigitalSessions] = useState<DigitalScrollSession[]>([]);
+  const [digitalSettings, setDigitalSettings] = useState<DigitalSettings>(
+    DEFAULT_DIGITAL_SETTINGS,
+  );
   const [question, setQuestion] = useState("");
   const [goals, setGoals] = useState<WeeklyReviewGoal[]>([]);
   const [newGoal, setNewGoal] = useState("");
@@ -496,6 +622,9 @@ export function WeeklyReviewDashboard() {
     setMoneyIncomes(loadLocal(MONEY_INCOMES_STORAGE_KEY, [] as MoneyIncome[]));
     setMoneyActions(loadLocal(MONEY_ACTIONS_STORAGE_KEY, [] as MoneyAction[]));
     setMoneyExpenses(loadLocal(MONEY_EXPENSES_STORAGE_KEY, [] as MoneyExpense[]));
+    setDigitalLogs(loadLocal(DIGITAL_LOGS_STORAGE_KEY, [] as DigitalLog[]));
+    setDigitalSessions(loadLocal(DIGITAL_SESSIONS_STORAGE_KEY, [] as DigitalScrollSession[]));
+    setDigitalSettings(loadLocal(DIGITAL_SETTINGS_STORAGE_KEY, DEFAULT_DIGITAL_SETTINGS));
     setQuestion(loadLocal(WEEKLY_REVIEW_QUESTION_STORAGE_KEY, ""));
     setGoals(loadLocal(WEEKLY_REVIEW_GOALS_STORAGE_KEY, [] as WeeklyReviewGoal[]));
   }, []);
@@ -533,6 +662,10 @@ export function WeeklyReviewDashboard() {
     () => getSleepStats(sleepLogs, range, previousRange),
     [previousRange, range, sleepLogs],
   );
+  const digital = useMemo(
+    () => getDigitalStats(digitalLogs, digitalSessions, digitalSettings, range, previousRange),
+    [digitalLogs, digitalSessions, digitalSettings, previousRange, range],
+  );
   const streaks = useMemo(
     () =>
       buildWeeklyStreaks({
@@ -568,7 +701,7 @@ export function WeeklyReviewDashboard() {
     weight_change_kg: weightChange,
     workouts_completed: training.weekSessions.length,
   });
-  const wins = getBiggestWins({
+  const baseWins = getBiggestWins({
     bench_progressed: bench.progressed,
     best_kcal_day: kcal.bestDay,
     income_this_week: money.incomeWeek,
@@ -577,7 +710,17 @@ export function WeeklyReviewDashboard() {
     weight_change_kg: weightChange,
     workouts_completed: training.weekSessions.length,
   });
-  const problems = getBiggestProblems({
+  const digitalWins = [
+    ...digital.streaks
+      .filter((streak) => streak.name === "No night scroll" && streak.value > 0)
+      .map((streak) => `No night scroll streak: ${streak.value} days`),
+    ...(digital.replacementActions >= 3
+      ? [`Zamieniles scroll na action ${digital.replacementActions} razy`]
+      : []),
+    ...(digital.socialDown ? ["Social scroll down this week"] : []),
+  ];
+  const wins = [...digitalWins, ...baseWins].slice(0, 5);
+  const baseProblems = getBiggestProblems({
     average_kcal: kcal.averageKcal,
     average_sleep: sleep.avgSleep,
     bench_stalled: bench.stalled,
@@ -588,6 +731,48 @@ export function WeeklyReviewDashboard() {
     target_calories: DAILY_TARGET,
     weight_logs_count: weekLogs.length,
   });
+  const digitalProblems: WeeklyProblem[] = [
+    ...(digital.nightScrollDays >= 3
+      ? [
+          {
+            title: "Night scroll",
+            reason: "Scroll przed snem moze psuc sen i regeneracje.",
+            fix: "Cel: no night scroll 3/7 dni.",
+          },
+        ]
+      : []),
+    ...(digital.avgSocial !== null && digital.avgSocial > 180
+      ? [
+          {
+            title: "Social scroll high",
+            reason: `Srednio ${minutesText(digital.avgSocial)} social scroll dziennie.`,
+            fix: "Zamien 10 min scrolla na meal, training prep albo money action.",
+          },
+        ]
+      : []),
+    ...(digital.avgSocial !== null && digital.avgSocial > 120 && money.actionsWeek === 0
+      ? [
+          {
+            title: "Scroll wypiera money actions",
+            reason: "Duzo scrolla i brak dzialan zarobkowych w tygodniu.",
+            fix: "Zrob 1 money action before social przez 3 dni.",
+          },
+        ]
+      : []),
+    ...(digital.avgSocial !== null &&
+    digital.avgSocial > 120 &&
+    kcal.averageKcal !== null &&
+    kcal.averageKcal < DAILY_TARGET * 0.9
+      ? [
+          {
+            title: "Scroll moze wypierac jedzenie",
+            reason: "Kcal nisko, a social scroll wysoki.",
+            fix: "Najpierw posilek 500-800 kcal, potem social.",
+          },
+        ]
+      : []),
+  ];
+  const problems = [...digitalProblems, ...baseProblems].slice(0, 5);
   const activeWeeklyGoals = goals.filter((goal) => goal.week_start === range.week_start);
   const suggestedGoals = [
     kcal.averageKcal === null || kcal.averageKcal < DAILY_TARGET * 0.95
@@ -598,12 +783,20 @@ export function WeeklyReviewDashboard() {
     money.actionsWeek < 5 ? "Money: minimum 5 money actions" : "Money: domknij następne 100 PLN",
     sleep.avgSleep === null || sleep.avgSleep < 7 ? "Sleep: 7h minimum 3 noce" : "Sleep: utrzymaj 7h+",
   ];
+  suggestedGoals.push(
+    digital.nightScrollDays >= 2
+      ? "Digital: no night scroll 3/7 dni"
+      : digital.avgSocial !== null && digital.avgSocial > digitalSettings.social_scroll_limit_minutes
+        ? "Digital: social scroll ponizej 2h przez 4/7 dni"
+        : "Digital: replacement action minimum 3 razy",
+  );
   const suggestedCategories: WeeklyReviewGoal["category"][] = [
     "nutrition",
     "bodyweight",
     "training",
     "money",
     "sleep",
+    "custom",
   ];
   const displayedGoals =
     activeWeeklyGoals.length > 0
@@ -669,6 +862,7 @@ export function WeeklyReviewDashboard() {
       bench,
       bodyweightStatus,
       currentWeight: latest?.weight_kg ?? null,
+      digital,
       kcal,
       money,
       nextWeekGoals: displayedGoals,
@@ -861,6 +1055,27 @@ export function WeeklyReviewDashboard() {
           <Stat label="Low energy" value={String(sleep.lowEnergyDays)} />
         </div>
         <p className="rounded-lg bg-muted p-3 text-sm text-slate-300">{sleep.status}</p>
+      </Card>
+
+      <Card className="space-y-3">
+        <h2 className="text-xl font-semibold">Digital Review</h2>
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <Stat label="Avg screen" value={minutesText(digital.avgScreen)} />
+          <Stat label="Avg social" value={minutesText(digital.avgSocial)} />
+          <Stat label="Night scroll days" value={String(digital.nightScrollDays)} />
+          <Stat label="Morning scroll days" value={String(digital.morningScrollDays)} />
+          <Stat label="Replacements" value={String(digital.replacementActions)} />
+          <Stat label="Recovered" value={minutesText(digital.recoveredTime)} />
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <Stat label="Digital score" value={`${digital.score.score}/100`} />
+          <Stat label="Main trigger" value={digital.mainTrigger} />
+        </div>
+        <p className="rounded-lg bg-muted p-3 text-sm text-slate-300">
+          {digital.weekLogs.length === 0
+            ? "Brak danych Digital - loguj screen time kilka dni w tygodniu."
+            : digital.score.next_action}
+        </p>
       </Card>
 
       <Card className="space-y-3">

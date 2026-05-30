@@ -688,3 +688,124 @@ create policy "weekly_review_goals_own"
   on public.weekly_review_goals for all
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
+
+create table if not exists public.digital_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete cascade,
+  log_date date not null,
+  total_screen_time_minutes integer,
+  social_scroll_minutes integer,
+  tiktok_minutes integer,
+  instagram_minutes integer,
+  youtube_minutes integer,
+  other_scroll_minutes integer,
+  night_scroll boolean default false,
+  morning_scroll boolean default false,
+  urge_rating integer check (urge_rating between 1 and 5),
+  mood_before text,
+  main_trigger text check (
+    main_trigger in (
+      'boredom',
+      'stress',
+      'tired',
+      'procrastination',
+      'habit',
+      'before_sleep',
+      'after_school',
+      'after_training',
+      'after_eating',
+      'low_energy',
+      'other'
+    )
+  ),
+  replacement_action text,
+  recovered_minutes integer default 0,
+  notes text,
+  created_at timestamp with time zone default now(),
+  updated_at timestamp with time zone default now()
+);
+
+create table if not exists public.digital_scroll_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete cascade,
+  started_at timestamp with time zone default now(),
+  duration_minutes integer,
+  app_name text check (app_name in ('tiktok', 'instagram', 'youtube', 'browser', 'other')),
+  trigger text check (
+    trigger in (
+      'boredom',
+      'stress',
+      'tired',
+      'procrastination',
+      'habit',
+      'before_sleep',
+      'after_school',
+      'after_training',
+      'after_eating',
+      'low_energy',
+      'other'
+    )
+  ),
+  urge_rating integer check (urge_rating between 1 and 5),
+  was_replaced boolean default false,
+  replacement_action text,
+  notes text,
+  created_at timestamp with time zone default now()
+);
+
+create table if not exists public.digital_replacement_actions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete cascade,
+  title text not null,
+  category text not null check (category in ('mass', 'training', 'money', 'sleep', 'energy', 'life', 'custom')),
+  estimated_minutes integer,
+  difficulty integer check (difficulty between 1 and 5),
+  is_default boolean default false,
+  created_at timestamp with time zone default now()
+);
+
+create table if not exists public.digital_daily_quests (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete cascade,
+  quest_date date not null,
+  title text not null,
+  category text not null check (
+    category in (
+      'no_night_scroll',
+      'no_morning_scroll',
+      'replacement',
+      'under_limit',
+      'money_before_scroll',
+      'meal_before_scroll',
+      'custom'
+    )
+  ),
+  status text default 'todo' check (status in ('todo', 'done', 'skipped')),
+  created_at timestamp with time zone default now(),
+  updated_at timestamp with time zone default now()
+);
+
+alter table public.digital_logs enable row level security;
+alter table public.digital_scroll_sessions enable row level security;
+alter table public.digital_replacement_actions enable row level security;
+alter table public.digital_daily_quests enable row level security;
+
+create policy "digital_logs_own"
+  on public.digital_logs for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+create policy "digital_scroll_sessions_own"
+  on public.digital_scroll_sessions for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+create policy "digital_replacement_actions_own"
+  on public.digital_replacement_actions for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+create policy "digital_daily_quests_own"
+  on public.digital_daily_quests for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());

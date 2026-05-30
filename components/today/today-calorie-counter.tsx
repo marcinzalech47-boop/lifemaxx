@@ -9,6 +9,8 @@ import { ProgressBar } from "@/components/ui/progress-bar";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { buildChatGptContext } from "@/lib/chatgpt-context/build-chatgpt-context";
+import { calculateDigitalLockInScore } from "@/lib/digital/digital-lock-in-score";
+import { buildDigitalStreaks } from "@/lib/digital/digital-streaks";
 import { buildMoneyContext } from "@/lib/money/build-money-context";
 import { getNextMoneyAction } from "@/lib/money/get-next-money-action";
 import { calculateMoneyLockInScore } from "@/lib/money/money-lock-in-score";
@@ -27,6 +29,19 @@ import {
 } from "@/lib/training/build-training-chatgpt-context";
 import { getWeekRange } from "@/lib/weekly/get-week-range";
 import { calculateWeeklyScore } from "@/lib/weekly/weekly-score";
+import type {
+  DigitalDailyQuest,
+  DigitalLog,
+  DigitalScrollSession,
+  DigitalSettings,
+} from "@/lib/types/digital";
+import {
+  DEFAULT_DIGITAL_SETTINGS,
+  DIGITAL_LOGS_STORAGE_KEY,
+  DIGITAL_QUESTS_STORAGE_KEY,
+  DIGITAL_SESSIONS_STORAGE_KEY,
+  DIGITAL_SETTINGS_STORAGE_KEY,
+} from "@/lib/types/digital";
 import type {
   DailySchedule,
   FridgeItem,
@@ -455,6 +470,60 @@ function average(values: number[]) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function currentWeekStartTime() {
+  return startOfMoneyWeek().getTime();
+}
+
+function getDigitalQuestTitle(
+  logs: DigitalLog[],
+  quests: DigitalDailyQuest[],
+  settings: DigitalSettings,
+) {
+  const todayDate = todayKey();
+  const savedQuest = quests.find((quest) => quest.quest_date === todayDate);
+  if (savedQuest) {
+    return savedQuest.title;
+  }
+
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayLog = logs.find((log) => log.log_date === yesterday.toISOString().slice(0, 10));
+  const todayLog = logs.find((log) => log.log_date === todayDate);
+
+  if (yesterdayLog?.night_scroll) return "No night scroll today";
+  if (todayLog?.morning_scroll) return "No morning scroll tomorrow";
+  if ((todayLog?.social_scroll_minutes ?? 0) > 180) {
+    return `Keep social under ${settings.social_scroll_limit_minutes} min`;
+  }
+  if ((todayLog?.social_scroll_minutes ?? 0) > 90) {
+    return "Do 1 money action before social";
+  }
+
+  return "Replace one scroll urge";
+}
+
+function getDigitalQuestCategory(title: string): DigitalDailyQuest["category"] {
+  if (title.includes("night")) return "no_night_scroll";
+  if (title.includes("morning")) return "no_morning_scroll";
+  if (title.includes("money")) return "money_before_scroll";
+  if (title.includes("under") || title.includes("social")) return "under_limit";
+  return "replacement";
+}
+
+function getDigitalMainTrigger(logs: DigitalLog[]) {
+  const counts = new Map<string, number>();
+  logs.forEach((log) => {
+    if (log.main_trigger) {
+      counts.set(log.main_trigger, (counts.get(log.main_trigger) ?? 0) + 1);
+    }
+  });
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "brak danych";
+}
+
 function getBenchMiniGoal(sets: WorkoutSet[]) {
   const best = [...sets]
     .filter(
@@ -502,6 +571,16 @@ function timeToMinutes(value: string | null | undefined) {
 function minutesNow() {
   const now = new Date();
   return now.getHours() * 60 + now.getMinutes();
+}
+
+function formatDigitalMinutes(value: number | null | undefined) {
+  if (value === null || value === undefined) {
+    return "brak danych";
+  }
+
+  const hours = Math.floor(value / 60);
+  const minutes = value % 60;
+  return hours > 0 ? `${hours}h ${minutes}min` : `${minutes} min`;
 }
 
 function formatTime(value: string | null | undefined) {
@@ -651,6 +730,12 @@ export function TodayCalorieCounter() {
   const [moneyActions, setMoneyActions] = useState<MoneyAction[]>([]);
   const [moneyExpenses, setMoneyExpenses] = useState<MoneyExpense[]>([]);
   const [moneyQuestion, setMoneyQuestion] = useState("");
+  const [digitalLogs, setDigitalLogs] = useState<DigitalLog[]>([]);
+  const [digitalSessions, setDigitalSessions] = useState<DigitalScrollSession[]>([]);
+  const [digitalQuests, setDigitalQuests] = useState<DigitalDailyQuest[]>([]);
+  const [digitalSettings, setDigitalSettings] = useState<DigitalSettings>(
+    DEFAULT_DIGITAL_SETTINGS,
+  );
   const [latestWeight, setLatestWeight] = useState<number | null>(null);
   const [weightTrend, setWeightTrend] = useState<WeightTrend>("unknown");
   const [fullDayQuestion, setFullDayQuestion] = useState("");
@@ -839,6 +924,78 @@ export function TodayCalorieCounter() {
       }),
     [activeMoneyGoal, moneyActions, moneyExpenses, moneyIncomes],
   );
+  const digitalTodayLog = useMemo(
+    () => digitalLogs.find((log) => log.log_date === todayKey()) ?? null,
+    [digitalLogs],
+  );
+  const digitalWeekLogs = useMemo(
+    () =>
+      digitalLogs.filter(
+        (log) => new Date(`${log.log_date}T12:00:00`).getTime() >= currentWeekStartTime(),
+      ),
+    [digitalLogs],
+  );
+  const digitalWeekSessions = useMemo(
+    () =>
+      digitalSessions.filter(
+        (session) => new Date(session.started_at).getTime() >= currentWeekStartTime(),
+      ),
+    [digitalSessions],
+  );
+  const digitalTodaySessions = useMemo(
+    () => digitalSessions.filter((session) => session.started_at.slice(0, 10) === todayKey()),
+    [digitalSessions],
+  );
+  const digitalRecoveredWeek =
+    digitalWeekLogs.reduce((sum, log) => sum + (log.recovered_minutes ?? 0), 0) +
+    digitalWeekSessions
+      .filter((session) => session.was_replaced)
+      .reduce((sum, session) => sum + (session.duration_minutes ?? 10), 0);
+  const digitalRecoveredToday =
+    (digitalTodayLog?.recovered_minutes ?? 0) +
+    digitalTodaySessions
+      .filter((session) => session.was_replaced)
+      .reduce((sum, session) => sum + (session.duration_minutes ?? 10), 0);
+  const digitalRisingThreeDays = useMemo(() => {
+    const recent = [...digitalLogs]
+      .sort((a, b) => a.log_date.localeCompare(b.log_date))
+      .slice(-3)
+      .map((log) => log.social_scroll_minutes ?? 0);
+    return recent.length === 3 && recent[0] < recent[1] && recent[1] < recent[2];
+  }, [digitalLogs]);
+  const digitalScore = useMemo(
+    () =>
+      calculateDigitalLockInScore({
+        total_screen_time_today: digitalTodayLog?.total_screen_time_minutes ?? null,
+        social_scroll_minutes_today: digitalTodayLog?.social_scroll_minutes ?? null,
+        night_scroll: digitalTodayLog?.night_scroll ?? false,
+        morning_scroll: digitalTodayLog?.morning_scroll ?? false,
+        urge_rating: digitalTodayLog?.urge_rating ?? null,
+        replacement_actions_today: digitalTodaySessions.filter((session) => session.was_replaced)
+          .length,
+        recovered_minutes_today: digitalRecoveredToday,
+        recovered_minutes_week: digitalRecoveredWeek,
+        social_scroll_rising_three_days: digitalRisingThreeDays,
+        social_scroll_trend_down: false,
+        user_social_limit_minutes: digitalSettings.social_scroll_limit_minutes,
+      }),
+    [
+      digitalRecoveredToday,
+      digitalRecoveredWeek,
+      digitalRisingThreeDays,
+      digitalSettings.social_scroll_limit_minutes,
+      digitalTodayLog,
+      digitalTodaySessions,
+    ],
+  );
+  const digitalStreaks = useMemo(
+    () => buildDigitalStreaks(digitalLogs, digitalSessions, digitalSettings.social_scroll_limit_minutes),
+    [digitalLogs, digitalSessions, digitalSettings.social_scroll_limit_minutes],
+  );
+  const digitalBestStreak = digitalStreaks
+    .filter((streak) => streak.status === "active")
+    .sort((a, b) => b.value - a.value)[0];
+  const digitalQuestTitle = getDigitalQuestTitle(digitalLogs, digitalQuests, digitalSettings);
   const weeklySnapshot = useMemo(() => {
     const range = getWeekRange("current");
     const previousRange = getWeekRange("previous", range.start);
@@ -951,6 +1108,10 @@ export function TodayCalorieCounter() {
     setMoneyActions(loadLocal(MONEY_ACTIONS_STORAGE_KEY, [] as MoneyAction[]));
     setMoneyExpenses(loadLocal(MONEY_EXPENSES_STORAGE_KEY, [] as MoneyExpense[]));
     setMoneyQuestion(loadLocal(MONEY_QUESTION_STORAGE_KEY, ""));
+    setDigitalLogs(loadLocal(DIGITAL_LOGS_STORAGE_KEY, [] as DigitalLog[]));
+    setDigitalSessions(loadLocal(DIGITAL_SESSIONS_STORAGE_KEY, [] as DigitalScrollSession[]));
+    setDigitalQuests(loadLocal(DIGITAL_QUESTS_STORAGE_KEY, [] as DigitalDailyQuest[]));
+    setDigitalSettings(loadLocal(DIGITAL_SETTINGS_STORAGE_KEY, DEFAULT_DIGITAL_SETTINGS));
     setFullDayQuestion(loadLocal(FULL_DAY_QUESTION_STORAGE_KEY, ""));
     setLatestWeight(weightStats.latestWeight);
     setWeightTrend(weightStats.weightTrend);
@@ -1153,6 +1314,24 @@ export function TodayCalorieCounter() {
     } catch {
       setMessage("Nie udało się skopiować Money context. Sprawdź uprawnienia schowka.");
     }
+  }
+
+  function markDigitalQuestDone() {
+    const now = new Date().toISOString();
+    const todayDate = todayKey();
+    const quest: DigitalDailyQuest = {
+      id: crypto.randomUUID(),
+      quest_date: todayDate,
+      title: digitalQuestTitle,
+      category: getDigitalQuestCategory(digitalQuestTitle),
+      status: "done",
+      created_at: now,
+      updated_at: now,
+    };
+    const nextQuests = [quest, ...digitalQuests.filter((item) => item.quest_date !== todayDate)];
+    setDigitalQuests(nextQuests);
+    window.localStorage.setItem(DIGITAL_QUESTS_STORAGE_KEY, JSON.stringify(nextQuests));
+    setMessage("Digital quest completed");
   }
 
   useEffect(() => {
@@ -1755,6 +1934,55 @@ export function TodayCalorieCounter() {
       <Card className="space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div>
+            <p className="text-sm font-medium text-accent">Digital Lock-in</p>
+            <h2 className="mt-1 text-xl font-semibold">
+              {digitalTodayLog ? "Scroll control" : "Log screen time"}
+            </h2>
+          </div>
+          <span className="rounded-full bg-accent/15 px-3 py-1 text-xs font-semibold text-accent">
+            {digitalScore.score}/100
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <OverviewMetric
+            label="social today"
+            value={formatDigitalMinutes(digitalTodayLog?.social_scroll_minutes)}
+          />
+          <OverviewMetric
+            label="night scroll"
+            value={digitalTodayLog?.night_scroll ? "yes" : "no"}
+          />
+          <OverviewMetric label="recovered week" value={formatDigitalMinutes(digitalRecoveredWeek)} />
+          <OverviewMetric
+            label="streak"
+            value={
+              digitalBestStreak
+                ? `${digitalBestStreak.name} ${digitalBestStreak.value}d`
+                : getDigitalMainTrigger(digitalWeekLogs)
+            }
+          />
+        </div>
+        <p className="rounded-lg bg-muted px-3 py-3 text-sm text-slate-300">
+          Quest: {digitalQuestTitle}
+        </p>
+        <p className="text-sm text-slate-400">{digitalScore.next_action}</p>
+        <div className="grid grid-cols-2 gap-2">
+          <ActionLink href="/digital">Log screen time</ActionLink>
+          <ActionLink href="/digital">I want to scroll</ActionLink>
+          <ActionLink href="/digital">Open Digital</ActionLink>
+          <button
+            className="min-h-12 rounded-lg border border-white/10 bg-muted px-3 text-sm font-semibold text-white"
+            onClick={markDigitalQuestDone}
+            type="button"
+          >
+            Mark quest done
+          </button>
+        </div>
+      </Card>
+
+      <Card className="space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
             <p className="text-sm font-medium text-accent">Next Best Action</p>
             <h2 className="mt-1 text-xl font-semibold">{nextBestAction.title}</h2>
           </div>
@@ -2095,6 +2323,8 @@ export function TodayCalorieCounter() {
           <ActionLink href="/sleep-energy">Log sleep/energy</ActionLink>
           <ActionLink href="/money">Add income</ActionLink>
           <ActionLink href="/money">Add money action</ActionLink>
+          <ActionLink href="/digital">Log screen time</ActionLink>
+          <ActionLink href="/digital">I want to scroll</ActionLink>
           <Button
             className="border border-white/10 bg-muted text-white hover:bg-slate-700"
             disabled={isSuggestingMeal}

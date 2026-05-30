@@ -9,6 +9,7 @@ type IconName =
   | "schedule"
   | "training"
   | "money"
+  | "digital"
   | "weekly"
   | "sleep"
   | "weight"
@@ -21,6 +22,7 @@ const items: Array<{ label: string; href: string; icon: IconName }> = [
   { label: "Schedule", href: "/schedule", icon: "schedule" },
   { label: "Train", href: "/training", icon: "training" },
   { label: "Money", href: "/money", icon: "money" },
+  { label: "Scroll", href: "/digital", icon: "digital" },
   { label: "Weekly", href: "/weekly-review", icon: "weekly" },
   { label: "Sleep", href: "/sleep-energy", icon: "sleep" },
   { label: "Weight", href: "/weight", icon: "weight" },
@@ -33,7 +35,7 @@ export function BottomNav() {
 
   return (
     <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 border-t border-white/10 bg-background/95 px-2 pt-2 backdrop-blur-xl">
-      <div className="mx-auto grid max-w-md grid-cols-10 gap-0.5">
+      <div className="mx-auto grid max-w-md grid-cols-11 gap-0.5">
         {items.map((item) => {
           const isActive =
             item.href === "/"
@@ -133,6 +135,17 @@ function NavIcon({ name }: { name: IconName }) {
       <svg {...common}>
         <rect x="4" y="5" width="16" height="15" rx="2" />
         <path d="M8 3v4M16 3v4M8 12h8M8 16h5" />
+      </svg>
+    );
+  }
+
+  if (name === "digital") {
+    return (
+      <svg {...common}>
+        <rect x="7" y="3" width="10" height="18" rx="2" />
+        <path d="M11 18h2" />
+        <path d="M9.5 8.5c1.4-1.4 3.6-1.4 5 0" />
+        <path d="M10.8 11.2c.7-.7 1.7-.7 2.4 0" />
       </svg>
     );
   }
